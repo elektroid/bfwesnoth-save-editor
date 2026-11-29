@@ -11,11 +11,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt, QThreadPool  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSettings, Qt, QThreadPool  # noqa: E402
 from PySide6.QtGui import QNativeGestureEvent, QPointingDevice, QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from bwes_editor.model import Save  # noqa: E402
+from bwes_editor.model import Save, SaveKind  # noqa: E402
 from bwes_editor.saves import write_save  # noqa: E402
 
 
@@ -140,45 +140,54 @@ def test_map_opens_fitted_and_refits(qapp, save, tmp_path):
     pane.close()
 
 
-def test_wheel_zooms_around_the_cursor(qapp, save):
+def test_wheel_scrolls_and_ctrl_wheel_zooms(qapp, save):
     from bwes_editor.ui.mapview import MAX_SCALE
 
     pane = _pane(qapp, save)
     pane.zoom_to(1.5)
     view, vp = pane.view, pane.scroll.viewport()
+    hbar, vbar = pane.scroll.horizontalScrollBar(), pane.scroll.verticalScrollBar()
     anchor = QPoint(vp.width() // 2 + 30, vp.height() // 2 - 20)
+
+    # the plain wheel scrolls, like any scroll area; Shift+wheel scrolls sideways
+    vbar.setValue(0)
+    hbar.setValue(0)
+    _wheel(qapp, pane, anchor, -120)
+    assert pane.scale == 1.5 and vbar.value() > 0
+    _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ShiftModifier)
+    assert pane.scale == 1.5 and hbar.value() > 0
+    _wheel(qapp, pane, anchor, -40, touchpad=True)
+    assert pane.scale == 1.5
 
     def under_cursor():
         p = QPointF(view.mapFrom(vp, anchor))
         return p.x() / view.scale, p.y() / view.scale
 
+    # Ctrl+wheel zooms around the cursor
     before = under_cursor()
-    _wheel(qapp, pane, anchor, 120)
+    _wheel(qapp, pane, anchor, 120, Qt.KeyboardModifier.ControlModifier)
     assert pane.scale == pytest.approx(1.5 * 1.25)
     after = under_cursor()
     assert abs(after[0] - before[0]) <= 1 and abs(after[1] - before[1]) <= 1
-
-    scale = pane.scale
-    _wheel(qapp, pane, anchor, 40, touchpad=True)  # two-finger scrolling pans
-    assert pane.scale == scale
     _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ControlModifier, touchpad=True)
     assert pane.scale == pytest.approx(1.5)
+
     # a real wheel event arrives at the map first; it must zoom once, not also scroll
     pos = view.mapFrom(vp, anchor)
-    hbar_before = pane.scroll.horizontalScrollBar().value()
+    hbar_before = hbar.value()
     ev = QWheelEvent(
         QPointF(pos),
         QPointF(view.mapToGlobal(pos)),
         QPoint(),
         QPoint(0, 120),
         Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
+        Qt.KeyboardModifier.ControlModifier,
         Qt.ScrollPhase.NoScrollPhase,
         False,
     )
     QtWidgets.QApplication.sendEvent(view, ev)
     assert pane.scale == pytest.approx(1.5 * 1.25)
-    assert pane.scroll.horizontalScrollBar().value() > hbar_before  # anchored, not reset
+    assert hbar.value() > hbar_before  # anchored, not reset
 
     # a touchpad pinch zooms by its own factor, once
     pane.zoom_to(1.0)
@@ -198,7 +207,7 @@ def test_wheel_zooms_around_the_cursor(qapp, save):
     assert pane.scale == pytest.approx(1.2)
 
     for _ in range(20):
-        _wheel(qapp, pane, anchor, 120)
+        _wheel(qapp, pane, anchor, 120, Qt.KeyboardModifier.ControlModifier)
     assert pane.scale == MAX_SCALE and not pane.zoom_in_btn.isEnabled()
     pane.close()
 
@@ -222,28 +231,127 @@ def test_zoom_keys(qapp, save):
     pane.close()
 
 
-def test_drag_pans_and_click_selects(qapp, save):
+def _hex_global(view, x, y) -> QPoint:
+    return view.mapToGlobal(view._poly(x, y).boundingRect().center().toPoint())
+
+
+def _drag(view, start: QPoint, end: QPoint, steps=5, release=True):
+    """Press at ``start`` and move to ``end`` (global positions), like a user would."""
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(start))
+    for i in range(1, steps + 1):
+        QTest.mouseMove(view, view.mapFromGlobal(start + (end - start) * (i / steps)))
+    if release:
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(end))
+
+
+def _release(view, at: QPoint) -> None:
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(at))
+
+
+def test_drag_on_empty_ground_pans(qapp, save):
     pane = _pane(qapp, save)
     pane.zoom_to(2.0)
     view = pane.view
-    clicked = []
-    view.unitClicked.connect(clicked.append)
+    moved = []
+    view.moveRequested.connect(lambda *a: moved.append(a))
     hbar, vbar = pane.scroll.horizontalScrollBar(), pane.scroll.verticalScrollBar()
     hbar.setValue(0)
     vbar.setValue(0)
-
-    hero = _by_id(save)["Hero"]
-    start = view.mapToGlobal(view.unit_center(hero).toPoint())
-    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(start))
-    for i in range(1, 5):
-        QTest.mouseMove(view, view.mapFromGlobal(start - QPoint(10 * i, 8 * i)))
-    end = start - QPoint(40, 32)
-    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(end))
+    start = _hex_global(view, 2, 1)  # an empty hex
+    _drag(view, start, start - QPoint(40, 32))
     assert (hbar.value(), vbar.value()) == (40, 32)
-    assert clicked == []  # a drag that starts on a unit doesn't select it
+    assert moved == []
+    pane.close()
 
-    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=view.unit_center(hero).toPoint())
-    assert clicked == [hero]
+
+@pytest.fixture
+def map_editor(qapp, save):
+    from bwes_editor.ui.editor import SaveEditor
+    from bwes_editor.ui.images import ImageCache
+
+    ed = SaveEditor(ImageCache())
+    ed.set_save(save)
+    ed.resize(1100, 800)
+    ed.show()
+    ed.tabs.setCurrentIndex(ed.map_index)
+    qapp.processEvents()
+    messages = []
+    ed.status.connect(messages.append)
+    yield ed, ed.mapview, messages
+    ed.close()
+
+
+def test_drag_a_unit_to_move_it(qapp, save, map_editor):
+    from PySide6.QtGui import QImage, QPainter
+
+    ed, view, messages = map_editor
+    hero = _by_id(save)["Hero"]
+    start, target = _hex_global(view, 1, 1), _hex_global(view, 3, 1)
+
+    _drag(view, start, target, release=False)
+    assert ed.panel.unit is hero  # grabbing a unit selects it
+    assert view.dragged is hero and view.drop_hex == (3, 1) and view.drop_problem is None
+    img = QImage(view.size(), QImage.Format.Format_ARGB32)
+    painter = QPainter(img)
+    try:  # the drag overlay paints without errors
+        view._paint(painter, QRectF(img.rect()))
+    finally:
+        painter.end()
+    _release(view, target)
+    assert hero.location == (3, 1) and save.dirty
+    assert messages[-1] == "Moved Hero from (1, 1) to (3, 1)"
+    assert ed.panel.unit is hero and view.dragged is None
+
+    # impassable terrain: refused, with the reason
+    _drag(view, target, _hex_global(view, 2, 2), release=False)
+    assert view.drop_problem == "(2, 2) is impassable terrain"
+    QTest.mouseRelease(
+        view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(_hex_global(view, 2, 2))
+    )
+    assert hero.location == (3, 1)
+    assert messages[-1] == "Can't move Hero: (2, 2) is impassable terrain"
+
+    # Esc cancels a drag
+    _drag(view, target, _hex_global(view, 1, 3), release=False)
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    QTest.mouseRelease(
+        view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(_hex_global(view, 1, 3))
+    )
+    assert hero.location == (3, 1)
+
+    # a click without moving only selects
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=view.mapFromGlobal(target))
+    assert hero.location == (3, 1) and ed.panel.unit is hero
+
+
+def test_dragging_a_unit_to_the_edge_scrolls(qapp, save, map_editor):
+    ed, view, _messages = map_editor
+    pane = ed.map_pane
+    pane.zoom_to(3.0)
+    vp = pane.scroll.viewport()
+    pane.scroll.horizontalScrollBar().setValue(0)
+    pane.scroll.verticalScrollBar().setValue(0)
+    vbar = pane.scroll.verticalScrollBar()
+    hero = _by_id(save)["Hero"]
+    edge = vp.mapToGlobal(QPoint(vp.width() // 2, vp.height() - 5))
+    _drag(view, _hex_global(view, 1, 1), edge, release=False)
+    pump(qapp, lambda: vbar.value() >= 60, timeout=3)
+    assert view.drop_hex is not None and view.drop_hex[1] > 1  # follows the scrolling
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    _release(view, edge)
+    assert hero.location == (1, 1)
+
+
+def test_read_only_saves_pan_instead_of_moving(qapp, save):
+    pane = _pane(qapp, save)
+    pane.zoom_to(2.0)
+    view = pane.view
+    save.kind = SaveKind.REPLAY
+    hbar = pane.scroll.horizontalScrollBar()
+    hbar.setValue(0)
+    start = _hex_global(view, 1, 1)
+    _drag(view, start, start - QPoint(30, 0))
+    assert hbar.value() == 30 and _by_id(save)["Hero"].location == (1, 1)
     pane.close()
 
 

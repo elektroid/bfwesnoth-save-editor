@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The hex map: terrain colors, villages and units; zoom, pan, click to select or move."""
+"""The hex map: terrain colors, villages and units; zoom, pan, select and move units."""
 
 from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, QSizeF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -51,6 +51,12 @@ def clamp_scale(scale: float) -> float:
 
 
 class HexMapView(QWidget):
+    """Paints the map and handles the mouse.
+
+    Left button: click a unit to select it; drag a unit (editable saves) to move it,
+    or drag anywhere else to pan. Middle button: drag to pan. Right button: menu.
+    """
+
     unitClicked = Signal(object)  # noqa: N815 - Unit
     moveRequested = Signal(object, int, int)  # noqa: N815 - Unit, x, y
 
@@ -62,9 +68,19 @@ class HexMapView(QWidget):
         self.recall_side_index: int = 0
         self.scale = 0.5
         self.pan_area: QScrollArea | None = None  # set by MapPane; dragging scrolls it
-        self._press: QPointF | None = None  # global position of a left/middle press
+        # mouse drag state; positions are global, so they survive scrolling
+        self._mode: str | None = None  # "press" (not yet a drag), "pan" or "unit"
+        self._button = Qt.MouseButton.NoButton
+        self._press = QPointF()
         self._press_scroll = (0, 0)
-        self._panning = False
+        self._mouse = QPointF()  # latest global mouse position during a drag
+        self.dragged: Unit | None = None  # unit being dragged (or about to be)
+        self.drop_hex: tuple[int, int] | None = None
+        self.drop_problem: str | None = None
+        self._drop_at = QPointF()  # where the drop hex was last computed (local)
+        self._autoscroll = QTimer(self)
+        self._autoscroll.setInterval(30)
+        self._autoscroll.timeout.connect(self._autoscroll_tick)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
@@ -196,9 +212,10 @@ class HexMapView(QWidget):
 
         sprites = self.scale >= SPRITE_SCALE
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = TILE * self.scale
+        dragging = self._mode == "unit" and self.dragged is not None
         for side in save.sides:
-            # a color id the game doesn't know (e.g. from an add-on) gets a plain red
-            rgb = (gd.colors.rep(side.color) if gd else None) or (200, 40, 40)
+            rgb = self._side_rgb(side)
             for u in side.units:
                 loc = u.location
                 if loc is None or not m.in_bounds(*loc):
@@ -207,51 +224,70 @@ class HexMapView(QWidget):
                 box = poly.boundingRect()
                 if not box.intersects(clip):
                     continue
-                c, r = box.center(), TILE * self.scale
                 if u is self.selected:
                     p.setPen(QPen(QColor("white"), max(2.0, r / 14)))
                     p.setBrush(QColor(255, 255, 255, 60))
                     p.drawPolygon(self._shrunk(poly, 0.95))
-                drew = False
-                if sprites and gd is not None:
-                    px = next((n for n in _SPRITE_SIZES if n >= r), _SPRITE_SIZES[-1])
-                    pm = self.images.pixmap(gd, u.image, px, u.side.color)
-                    if not pm.isNull():
-                        p.drawPixmap(QRectF(box.x(), box.y(), r, r), pm, QRectF(pm.rect()))
-                        drew = True
-                if not drew:
-                    p.setPen(QPen(QColor(0, 0, 0), max(1.0, r / 30)))
-                    p.setBrush(QColor(*rgb))
-                    p.drawEllipse(c, r * 0.28, r * 0.28)
-                # team dot (and crown ring for leaders)
-                p.setPen(
-                    QPen(QColor(255, 215, 0) if u.is_leader else QColor(0, 0, 0), max(1.0, r / 24))
-                )
-                p.setBrush(QColor(*rgb))
-                p.drawEllipse(QPointF(box.x() + r * 0.2, box.y() + r * 0.2), r * 0.09, r * 0.09)
-                # HP bar
-                mx = max(1, u.stats.max_hp)
-                frac = max(0.0, min(1.0, u.hp / mx))
-                bar = QRectF(box.right() - r * 0.22, box.y() + r * 0.2, r * 0.06, r * 0.6)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(0, 0, 0, 160))
-                p.drawRect(bar)
-                hpc = (
-                    QColor(40, 200, 40)
-                    if frac > 0.66
-                    else QColor(230, 200, 30)
-                    if frac > 0.33
-                    else QColor(220, 40, 30)
-                )
-                p.setBrush(hpc)
-                p.drawRect(
-                    QRectF(
-                        bar.x(),
-                        bar.bottom() - bar.height() * frac,
-                        bar.width(),
-                        bar.height() * frac,
-                    )
-                )
+                p.setOpacity(0.35 if dragging and u is self.dragged else 1.0)
+                self._draw_unit(p, u, box, rgb, sprites)
+        p.setOpacity(1.0)
+
+        if dragging:
+            u = self.dragged
+            if self.drop_hex is not None and self.drop_hex != u.location:
+                ok = self.drop_problem is None
+                color = QColor(60, 220, 60) if ok else QColor(235, 50, 40)
+                fill = QColor(color)
+                fill.setAlpha(80)
+                p.setPen(QPen(color, max(2.0, r / 14)))
+                p.setBrush(fill)
+                p.drawPolygon(self._shrunk(self._poly(*self.drop_hex), 0.95))
+            c = self.mapFromGlobal(self._mouse)
+            p.setOpacity(0.85)
+            self._draw_unit(
+                p, u, QRectF(c.x() - r / 2, c.y() - r / 2, r, r), self._side_rgb(u.side), sprites
+            )
+            p.setOpacity(1.0)
+
+    def _side_rgb(self, side) -> tuple[int, int, int]:
+        gd = self.save.gamedata if self.save else None
+        # a color id the game doesn't know (e.g. from an add-on) gets a plain red
+        return (gd.colors.rep(side.color) if gd else None) or (200, 40, 40)
+
+    def _draw_unit(self, p: QPainter, u: Unit, box: QRectF, rgb, sprites: bool) -> None:
+        """Sprite (or a dot when zoomed far out), team dot and HP bar inside ``box``."""
+        gd = self.save.gamedata if self.save else None
+        c, r = box.center(), box.width()
+        drew = False
+        if sprites and gd is not None:
+            px = next((n for n in _SPRITE_SIZES if n >= r), _SPRITE_SIZES[-1])
+            pm = self.images.pixmap(gd, u.image, px, u.side.color)
+            if not pm.isNull():
+                p.drawPixmap(box, pm, QRectF(pm.rect()))
+                drew = True
+        if not drew:
+            p.setPen(QPen(QColor(0, 0, 0), max(1.0, r / 30)))
+            p.setBrush(QColor(*rgb))
+            p.drawEllipse(c, r * 0.28, r * 0.28)
+        # team dot (and crown ring for leaders)
+        ring = QColor(255, 215, 0) if u.is_leader else QColor(0, 0, 0)
+        p.setPen(QPen(ring, max(1.0, r / 24)))
+        p.setBrush(QColor(*rgb))
+        p.drawEllipse(QPointF(box.x() + r * 0.2, box.y() + r * 0.2), r * 0.09, r * 0.09)
+        # HP bar
+        frac = max(0.0, min(1.0, u.hp / max(1, u.stats.max_hp)))
+        bar = QRectF(box.right() - r * 0.22, box.y() + r * 0.2, r * 0.06, r * 0.6)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 160))
+        p.drawRect(bar)
+        if frac > 0.66:
+            p.setBrush(QColor(40, 200, 40))
+        elif frac > 0.33:
+            p.setBrush(QColor(230, 200, 30))
+        else:
+            p.setBrush(QColor(220, 40, 30))
+        h = bar.height() * frac
+        p.drawRect(QRectF(bar.x(), bar.bottom() - h, bar.width(), h))
 
     @staticmethod
     def _shrunk(poly: QPolygonF, f: float) -> QPolygonF:
@@ -262,18 +298,143 @@ class HexMapView(QWidget):
 
     # ---- interaction ---------------------------------------------------------
 
-    def mouseMoveEvent(self, e) -> None:  # noqa: N802
-        if self._press is not None:
-            delta = e.globalPosition() - self._press
-            if not self._panning and delta.manhattanLength() >= QApplication.startDragDistance():
-                self._panning = True
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                QToolTip.hideText()
-            if self._panning and self.pan_area is not None:
-                sx, sy = self._press_scroll
-                self.pan_area.horizontalScrollBar().setValue(sx - round(delta.x()))
-                self.pan_area.verticalScrollBar().setValue(sy - round(delta.y()))
+    def _movable(self, u: Unit | None) -> bool:
+        return u is not None and u.on_map and self.save is not None and self.save.editable
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        button = e.button()
+        if button == Qt.MouseButton.RightButton:
+            self.cancel_drag()
+            h = self._hex_at(e.position())
+            if h is not None and self.save is not None:
+                self._context_menu(e.globalPosition().toPoint(), h, self.save.unit_at(*h))
             return
+        if self._mode is not None or button not in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.MiddleButton,
+        ):
+            return
+        self._button = button
+        self._press = self._mouse = e.globalPosition()
+        area = self.pan_area
+        if area is not None:
+            self._press_scroll = (
+                area.horizontalScrollBar().value(),
+                area.verticalScrollBar().value(),
+            )
+        self.dragged = None
+        if button == Qt.MouseButton.MiddleButton:
+            self._mode = "pan"
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        # left button: what it does depends on whether the mouse moves before release
+        self._mode = "press"
+        h = self._hex_at(e.position())
+        u = self.save.unit_at(*h) if h is not None and self.save is not None else None
+        if u is not None:
+            self.unitClicked.emit(u)
+            if self._movable(u):
+                self.dragged = u
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        if self._mode is None:
+            self._hover(e)
+            return
+        self._mouse = e.globalPosition()
+        if self._mode == "press":
+            if (self._mouse - self._press).manhattanLength() < QApplication.startDragDistance():
+                return
+            QToolTip.hideText()
+            self._mode = "unit" if self.dragged is not None else "pan"
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._mode == "unit":
+                self._autoscroll.start()
+        if self._mode == "pan" and self.pan_area is not None:
+            delta = self._mouse - self._press
+            sx, sy = self._press_scroll
+            self.pan_area.horizontalScrollBar().setValue(sx - round(delta.x()))
+            self.pan_area.verticalScrollBar().setValue(sy - round(delta.y()))
+        elif self._mode == "unit":
+            self._update_drop()
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if self._mode is None or e.button() != self._button:
+            return
+        mode, unit, target = self._mode, self.dragged, self.drop_hex
+        self.cancel_drag()
+        if mode == "unit":
+            if unit is not None and target is not None and target != unit.location:
+                # the editor reports why, if the unit can't go there
+                self.moveRequested.emit(unit, *target)
+        elif mode == "press" and e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            h = self._hex_at(e.position())
+            sel, save = self.selected, self.save
+            if h is not None and save is not None and sel is not None and not save.unit_at(*h):
+                self.moveRequested.emit(sel, *h)
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        if e.key() == Qt.Key.Key_Escape and self._mode is not None:
+            self.cancel_drag()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def cancel_drag(self) -> None:
+        dragging = self._mode == "unit"
+        self._mode, self.dragged = None, None
+        self.drop_hex = self.drop_problem = None
+        self._button = Qt.MouseButton.NoButton
+        self._autoscroll.stop()
+        self.unsetCursor()
+        if dragging:
+            QToolTip.hideText()
+            self.update()
+
+    def _update_drop(self) -> None:
+        """Recompute the hex under the dragged unit (after a mouse move or a scroll)."""
+        u, save = self.dragged, self.save
+        if u is None or save is None:
+            return
+        pos = self._drop_at = self.mapFromGlobal(self._mouse)
+        h = self._hex_at(pos)
+        problem = None
+        if h is not None and h != u.location:
+            problem = save.placement_problem(*h, ignore=u)
+        self.drop_hex, self.drop_problem = h, problem
+        if problem:
+            QToolTip.showText(self._mouse.toPoint(), problem, self)
+        else:
+            QToolTip.hideText()
+        self.update()
+
+    def _autoscroll_tick(self) -> None:
+        """While a unit is dragged near the pane's edge, scroll towards it.
+
+        Also notices when the map moved under a still mouse (wheel scrolling mid-drag).
+        """
+        area = self.pan_area
+        if self._mode != "unit" or area is None:
+            self._autoscroll.stop()
+            return
+        vp = area.viewport()
+        pos = vp.mapFromGlobal(self._mouse)
+        margin = 40.0
+
+        def speed(v: float, size: int) -> int:
+            if v < margin:
+                return -min(40, int((margin - v) / 2) + 2)
+            if v > size - margin:
+                return min(40, int((v - size + margin) / 2) + 2)
+            return 0
+
+        dx, dy = speed(pos.x(), vp.width()), speed(pos.y(), vp.height())
+        h, v = area.horizontalScrollBar(), area.verticalScrollBar()
+        h.setValue(h.value() + dx)
+        v.setValue(v.value() + dy)
+        if self.mapFromGlobal(self._mouse) != self._drop_at:
+            self._update_drop()
+
+    def _hover(self, e) -> None:
         h = self._hex_at(e.position())
         if h is None or self.save is None:
             QToolTip.hideText()
@@ -288,42 +449,9 @@ class HexMapView(QWidget):
                 f"\n{u.display_name} — {u.type_name}, "
                 f"HP {u.hp}/{u.stats.max_hp} (side {u.side.number})"
             )
+            if self._movable(u):
+                text += "\nDrag to move"
         QToolTip.showText(e.globalPosition().toPoint(), text, self)
-
-    def mousePressEvent(self, e) -> None:  # noqa: N802
-        if e.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
-            # a left click acts on release, unless the mouse moved: then it's a drag (pan)
-            self._press = e.globalPosition()
-            area = self.pan_area
-            if area is not None:
-                self._press_scroll = (
-                    area.horizontalScrollBar().value(),
-                    area.verticalScrollBar().value(),
-                )
-            self._panning = e.button() == Qt.MouseButton.MiddleButton
-            if self._panning:
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            return
-        h = self._hex_at(e.position())
-        if h is not None and self.save is not None and e.button() == Qt.MouseButton.RightButton:
-            self._context_menu(e.globalPosition().toPoint(), h, self.save.unit_at(*h))
-
-    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
-        if self._press is None:
-            return
-        panned = self._panning
-        self._press, self._panning = None, False
-        self.unsetCursor()
-        if panned or e.button() != Qt.MouseButton.LeftButton:
-            return
-        h = self._hex_at(e.position())
-        if h is None or self.save is None:
-            return
-        u = self.save.unit_at(*h)
-        if u is not None:
-            self.unitClicked.emit(u)
-        elif self.selected is not None and e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-            self.moveRequested.emit(self.selected, *h)
 
     def _context_menu(self, global_pos, h: tuple[int, int], occupant: Unit | None) -> None:
         save = self.save
@@ -359,17 +487,12 @@ class HexMapView(QWidget):
             menu.exec(global_pos)
 
 
-def _is_mouse_wheel(e: QWheelEvent) -> bool:
-    """A notched mouse wheel, as opposed to touchpad scrolling (which pans)."""
-    return e.phase() == Qt.ScrollPhase.NoScrollPhase and e.pixelDelta().isNull()
-
-
 class MapPane(QWidget):
     """The map in a scroll area, with a zoom bar.
 
-    The mouse wheel zooms around the cursor (Ctrl+wheel too, for touchpads), a pinch
-    zooms, dragging pans and touchpad scrolling pans. In *fit* mode, the default, the
-    whole map stays fitted to the pane as it resizes; any other zoom leaves fit mode.
+    The wheel scrolls (Shift+wheel sideways); Ctrl+wheel and a touchpad pinch zoom
+    around the cursor. In *fit* mode, the default, the whole map stays fitted to the
+    pane as it resizes; any other zoom leaves fit mode.
     """
 
     zoomChanged = Signal(float)  # noqa: N815 - scale
@@ -407,8 +530,8 @@ class MapPane(QWidget):
         self.level.setMinimumWidth(self.level.fontMetrics().horizontalAdvance("8888 %"))
         self.level.setToolTip("Zoom level (100 % is the game's own size)")
         hint = QLabel(
-            "Wheel or pinch zooms, drag pans · click a unit to select it · "
-            "right-click a hex to move or place units"
+            "Drag a unit to move it, drag the map to pan · Ctrl+wheel or pinch zooms · "
+            "right-click a hex for more"
         )
         hint.setStyleSheet("color: palette(placeholder-text);")
         hint.setWordWrap(True)
@@ -554,8 +677,8 @@ class MapPane(QWidget):
             bar = self.scroll.horizontalScrollBar()
             bar.setValue(bar.value() - dy)
             return True
-        if not (mods & Qt.KeyboardModifier.ControlModifier or _is_mouse_wheel(e)):
-            return False  # touchpad scrolling pans
+        if not mods & Qt.KeyboardModifier.ControlModifier:
+            return False  # plain wheel / touchpad scrolling: the scroll area scrolls
         anchor = self.scroll.viewport().mapFromGlobal(e.globalPosition())
         self.zoom_to(self.scale * ZOOM_STEP ** (dy / 120), anchor)
         return True

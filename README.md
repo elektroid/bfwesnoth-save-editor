@@ -27,7 +27,7 @@ You can browse your saves, open one to see the turn, sides, gold and units, and 
 - Gold, income bonus, current turn, turn limit
 - Unit name, HP, XP, moves (and their maximums), statuses (poisoned, slowed, petrified, unhealable, invulnerable, guardian), traits
 - Level a unit up (choosing the advancement, or an after-max-level advancement), change its type, add new units (with random traits and names, like recruiting), delete units
-- Move units on the map, send them to the recall list, or place recall-list units on the map
+- Move units on the map by dragging them, send them to the recall list, or place recall-list units on the map
 
 ### Which saves can be edited?
 
@@ -52,8 +52,9 @@ uv run bwes-editor path/to/save.gz # open one directly
 
 1. Pick a save on the left. A mid-scenario save (an autosave, or one you saved during play) holds the full game state, so it is usually the one you want.
 2. Choose a side, then a unit in the **Units** tab or on the **Map** tab, and change it in the panel on the right.
-   - On the map, click a unit to select it, and right-click an empty hex to move the selected unit there or place a unit from the recall list. **Shift+click** also moves the selected unit.
-   - The map opens fitted to the pane. The **mouse wheel** or a **touchpad pinch** zooms around the cursor, and **dragging** moves the map (touchpad scrolling and **Shift+wheel** do too). The bar above the map shows the zoom level and has **Fit** (`0`, `Ctrl+0`) and **1:1**, the game's own size (`1`, `Ctrl+1`). `+` and `-` zoom as well.
+   - On the map, click a unit to select it and **drag it to another hex to move it**. While you drag, the target hex turns green, or red with the reason when the unit can't go there (occupied, impassable). Dragging near the edge scrolls the map, and **Esc** cancels.
+   - Right-click a hex to move the selected unit there or to place a unit from the recall list. **Shift+click** an empty hex also moves the selected unit there.
+   - The **mouse wheel** scrolls the map (**Shift+wheel** sideways), and dragging empty ground moves it. **Ctrl+wheel** or a **touchpad pinch** zooms around the cursor. The map opens fitted to the pane; the bar above it shows the zoom level and has **Fit** (`0`, `Ctrl+0`) and **1:1**, the game's own size (`1`, `Ctrl+1`). `+` and `-` zoom as well.
    - **F9** hides the save list.
 3. **Ctrl+S** saves. Then, in Wesnoth, open **Load Game** and load that save.
 

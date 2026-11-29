@@ -158,6 +158,7 @@ class SaveEditor(QWidget):
         self.images = images
         self.save: Save | None = None
         self._loading = False
+        self._from_map = False  # selection or move started on the map
 
         self.title = QLabel("No save open")
         self.title.setStyleSheet("font-size: 16pt; font-weight: 600;")
@@ -288,7 +289,7 @@ class SaveEditor(QWidget):
         self.panel.unitChanged.connect(self._unit_changed)
         self.panel.structureChanged.connect(self._structure_changed)
         self.panel.status.connect(self.status)
-        self.mapview.unitClicked.connect(self.select_unit)
+        self.mapview.unitClicked.connect(self._unit_clicked_on_map)
         self.mapview.moveRequested.connect(self._move_requested)
         self.tabs.currentChanged.connect(lambda _: self._scroll_map_to(self.panel.unit))
 
@@ -439,9 +440,18 @@ class SaveEditor(QWidget):
         self._scroll_map_to(unit)
 
     def _scroll_map_to(self, unit: Unit | None) -> None:
-        if unit is None or self.tabs.currentIndex() != self.map_index:
+        # a unit picked or moved on the map is already in view: scrolling would
+        # shift the map under the mouse
+        if unit is None or self.tabs.currentIndex() != self.map_index or self._from_map:
             return
         self.map_pane.ensure_visible(unit)
+
+    def _unit_clicked_on_map(self, unit: Unit) -> None:
+        self._from_map = True
+        try:
+            self.select_unit(unit)
+        finally:
+            self._from_map = False
 
     def select_unit(self, unit: Unit) -> None:
         if self.save is None:
@@ -490,13 +500,19 @@ class SaveEditor(QWidget):
     def _move_requested(self, unit: Unit, x: int, y: int) -> None:
         if self.save is None or not self.save.editable:
             return
+        start = unit.location
         try:
             unit.move_to(x, y)
         except ValueError as e:
-            self.status.emit(str(e))
+            self.status.emit(f"Can't move {unit.display_name}: {e}")
             return
-        self.status.emit(f"Moved {unit.display_name} to ({x}, {y})")
-        self._structure_changed(unit)
+        where = f"from {start} " if start else "from the recall list "
+        self.status.emit(f"Moved {unit.display_name} {where}to ({x}, {y})")
+        self._from_map = True
+        try:
+            self._structure_changed(unit)
+        finally:
+            self._from_map = False
         self.panel.refresh()
 
     # ---- scenario / side edits -------------------------------------------------

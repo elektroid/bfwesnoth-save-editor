@@ -348,7 +348,7 @@ class SaveEditor(QWidget):
 
             self.side_combo.clear()
             for s in save.sides:
-                rgb = save.gamedata.colors.rep(s.color) if save.gamedata else None
+                rgb = s.rgb
                 label = f"{s.number}: {s.name}" + ("" if s.is_human else f"  ({s.controller})")
                 self.side_combo.addItem(QIcon(color_swatch(rgb)), label)
             human = next((i for i, s in enumerate(save.sides) if s.is_human), 0)

@@ -28,6 +28,7 @@ from ..model import Save
 from ..saves import SaveDir, SummaryCache, backup_root, default_save_dirs, write_save
 from .browser import SaveBrowser
 from .editor import SaveEditor
+from .foldpanel import FoldablePanel
 from .images import ImageCache
 from .tasks import run_async
 
@@ -88,14 +89,17 @@ class MainWindow(QMainWindow):
         self._open_token = 0
 
         self.browser = SaveBrowser(self.cache)
+        self.saves_panel = FoldablePanel("Saves", self.browser, "F9")
         self.editor = SaveEditor(self.images)
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self.browser)
+        split.addWidget(self.saves_panel)
         split.addWidget(self.editor)
+        split.setCollapsible(1, False)
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 5)
         split.setSizes([540, 1060])
         self.split = split
+        self.saves_panel.attach()
         self.setCentralWidget(split)
         self.resize(1500, 900)
 
@@ -137,9 +141,13 @@ class MainWindow(QMainWindow):
             QKeySequence.StandardKey.Refresh,
             view,
         )
-        toggle = action("Show save &list", lambda on: self.browser.setVisible(on), "F9", view)
+        toggle = action(
+            "Show save &list", lambda on: self.saves_panel.set_folded(not on), "F9", view
+        )
         toggle.setCheckable(True)
         toggle.setChecked(True)
+        self.saves_panel.foldedChanged.connect(lambda folded: toggle.setChecked(not folded))
+        self.show_list_act = toggle
 
         settings = self.menuBar().addMenu("&Settings")
         action("Save &folders…", self.edit_save_dirs, None, settings)
@@ -154,6 +162,12 @@ class MainWindow(QMainWindow):
         state = self.settings.value("window/split")
         if state is not None:
             self.split.restoreState(state)
+        width = self.settings.value("window/saves_width", 0, type=int)
+        if width:
+            self.saves_panel.expanded_width = width
+        folded = self.settings.value("window/saves_folded", False, type=bool)
+        if folded or self.split.sizes()[0] == 0:  # (0: closed by dragging, before folding)
+            self.saves_panel.set_folded(True)
 
     def save_dirs(self) -> list[SaveDir]:
         dirs = default_save_dirs()
@@ -386,5 +400,9 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.setValue("window/split", self.split.saveState())
+        self.settings.setValue("window/saves_folded", self.saves_panel.folded)
+        if not self.saves_panel.folded:
+            self.saves_panel.expanded_width = self.split.sizes()[0]
+        self.settings.setValue("window/saves_width", self.saves_panel.expanded_width)
         self.cache.flush()
         e.accept()

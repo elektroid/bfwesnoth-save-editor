@@ -19,6 +19,7 @@ You can browse your saves, open one to see the turn, sides, gold and units, and 
 - Campaign, scenario, difficulty, game version, current turn and turn limit
 - Every side with its controller, gold, income bonus, villages and recruits
 - Units on the map and on the recall list: type, level, HP, XP, moves, traits, statuses, attacks and abilities
+- Each unit's side at a glance: a badge in its team color saying whether it is yours, an ally or an enemy
 - Team-colored unit sprites and portraits, taken from your installed game
 - A zoomable hex map with terrain, villages (in their owner's color) and units (mid-scenario saves)
 
@@ -51,11 +52,11 @@ uv run bwes-editor path/to/save.gz # open one directly
 ```
 
 1. Pick a save on the left. A mid-scenario save (an autosave, or one you saved during play) holds the full game state, so it is usually the one you want.
-2. Choose a side, then a unit in the **Units** tab or on the **Map** tab, and change it in the panel on the right.
+2. Choose a side, then a unit in the **Units** tab or on the **Map** tab, and change it in the panel on the right. The panel shows the unit's side in its team color, and whether it is your side, an ally or an enemy. On the map, the selected unit's hex is filled with its team color.
    - On the map, click a unit to select it and **drag it to another hex to move it**. While you drag, the target hex turns green, or red with the reason when the unit can't go there (occupied, impassable). Dragging near the edge scrolls the map, and **Esc** cancels.
    - Right-click a hex to move the selected unit there or to place a unit from the recall list. **Shift+click** an empty hex also moves the selected unit there.
    - The **mouse wheel** or a **touchpad pinch** zooms around the cursor. Drag empty ground, use the scrollbars or **Shift+wheel** to move the map. The map opens fitted to the pane; the bar above it shows the zoom level and has **Fit** (`0`, `Ctrl+0`) and **1:1**, the game's own size (`1`, `Ctrl+1`). `+` and `-` zoom as well.
-   - **F9** hides the save list.
+   - The **«** button above the save list (or **F9**) folds it into a strip at the left edge, to give the editor the whole window. Click the strip to unfold it. Dragging the divider all the way left folds it too.
 3. **Ctrl+S** saves. Then, in Wesnoth, open **Load Game** and load that save.
 
 Changes to a save don't reach a game that is already running a scenario. Load the edited save from the game's Load dialog; Wesnoth notices the changed file without a restart.

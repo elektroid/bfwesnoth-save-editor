@@ -22,6 +22,20 @@ DEFAULT_SIDE_COLORS = [
     "teal",
 ]
 
+# Representative colors of the standard team colors (rep=, the 4th rgb= value in
+# team-colors.cfg), for when game data isn't loaded.
+STANDARD_REPS: dict[str, RGB] = {
+    "red": (255, 0, 0),
+    "blue": (0, 0, 255),
+    "green": (0, 255, 0),
+    "purple": (255, 0, 255),
+    "black": (0, 0, 0),
+    "brown": (170, 70, 0),
+    "orange": (255, 170, 0),
+    "white": (255, 255, 255),
+    "teal": (0, 240, 200),
+}
+
 
 def _hex(s: str) -> RGB:
     s = s.strip().lstrip("#")

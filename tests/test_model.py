@@ -204,3 +204,27 @@ def test_hex_distance_and_neighbors_agree():
         assert all(distance((x, y), n) == 1 for n in ns)
     assert distance((1, 1), (3, 1)) == 2
     assert distance((1, 1), (1, 4)) == 3
+
+
+def test_sides_alliances_follow_team_name(three_sides):
+    player, enemy, ally = three_sides.sides
+    assert player.teams == {"good"} and enemy.teams == {"bad"}
+    assert [s.relation for s in three_sides.sides] == ["player", "enemy", "ally"]
+    assert ally.is_ally_of(player) and not enemy.is_ally_of(player)
+    # an empty team_name means the side number; a list puts a side on several teams
+    enemy.tag.set("team_name", None)
+    assert enemy.teams == {"2"}
+    enemy.tag.set("team_name", "bad, good")
+    assert enemy.is_ally_of(player) and enemy.relation == "ally"
+    for s in three_sides.sides:  # no human side: no point of view
+        s.tag.set("controller", "ai")
+    assert player.relation == ""
+
+
+def test_side_colors_without_game_data(three_sides):
+    three_sides.attach_gamedata(None)
+    player, enemy, ally = three_sides.sides
+    assert (enemy.rgb, ally.rgb) == ((0, 0, 255), (0, 255, 0))
+    assert player.rgb == (255, 0, 0)  # no color=: side 1 is red
+    enemy.tag.set("color", "some_addon_color")
+    assert enemy.rgb == (200, 40, 40)

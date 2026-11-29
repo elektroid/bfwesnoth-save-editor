@@ -229,6 +229,30 @@ def gamedata(units_db) -> GameData:
     return GameData(fake, units=units_db)
 
 
+def _with_more_sides(text: str) -> str:
+    """SAVE_WML with side 1 on team "good", plus an enemy and an allied AI side."""
+    side1 = "\t\tincome=0\n\t\tside=1\n"
+    text = text.replace(side1, side1 + '\t\tteam_name="good"\n')
+    extra = ""
+    for number, team, color, uid, x in ((2, "bad", "blue", 3, 3), (3, "good", "green", 4, 1)):
+        extra += (
+            f'\t[side]\n\t\tcolor="{color}"\n\t\tcontroller="ai"\n\t\tgold=50\n'
+            f'\t\tname="Side{number}"\n\t\tside={number}\n\t\tteam_name="{team}"\n'
+            f'\t\t[unit]\n\t\t\thitpoints=20\n\t\t\tid="Foe-{number}"\n'
+            f'\t\t\tname="Foe{number}"\n\t\t\tside={number}\n\t\t\ttype="Spearman"\n'
+            f"\t\t\tunderlying_id={uid}\n\t\t\tx={x}\n\t\t\ty=3\n\t\t[/unit]\n\t[/side]\n"
+        )
+    return text.replace("[/snapshot]", extra + "[/snapshot]", 1)
+
+
+@pytest.fixture
+def three_sides(gamedata, tmp_path) -> Save:
+    """The test save with side 2 (AI, enemy) and side 3 (AI, ally of side 1)."""
+    s = Save(parse(_with_more_sides(SAVE_WML)), tmp_path / "TC-Three.gz")
+    s.attach_gamedata(gamedata)
+    return s
+
+
 @pytest.fixture
 def save(gamedata, tmp_path) -> Save:
     path = tmp_path / "TC-Field.gz"

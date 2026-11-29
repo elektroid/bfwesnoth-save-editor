@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..gamedata import GameData, UnitDatabase, UnitType
+from ..gamedata.colors import RGB, STANDARD_REPS
 from ..gamedata.terrain import parse_map_data, split_code
 from ..wml import Compression, Document, Tag, read_document
 from .hexgrid import distance
@@ -527,6 +528,39 @@ class Side:
         if gd is not None:
             return gd.colors.side_color_id(self.number, color)
         return color or "red"
+
+    @property
+    def rgb(self) -> RGB:
+        """The side's representative team color (as on the game's mini-map)."""
+        gd = self.save.gamedata
+        rgb = gd.colors.rep(self.color) if gd is not None else None
+        # a color id the game doesn't know (e.g. from an add-on) gets a plain red
+        return rgb or STANDARD_REPS.get(self.color, (200, 40, 40))
+
+    @property
+    def teams(self) -> set[str]:
+        """Team ids from ``team_name=`` (comma-separated; empty means the side number).
+
+        Sides sharing a team id are allies, as in ``team::calculate_is_enemy``.
+        """
+        raw = self.tag.get("team_name") or ""
+        return {t.strip() for t in raw.split(",") if t.strip()} or {str(self.number)}
+
+    def is_ally_of(self, other: Side) -> bool:
+        return other is self or bool(self.teams & other.teams)
+
+    @property
+    def relation(self) -> str:
+        """``player``, ``ally`` or ``enemy``, seen from the human side(s).
+
+        Empty when no side is human-controlled.
+        """
+        if self.is_human:
+            return "player"
+        humans = [s for s in self.save.sides if s.is_human]
+        if not humans:
+            return ""
+        return "ally" if any(self.is_ally_of(h) for h in humans) else "enemy"
 
     @property
     def gold(self) -> int:

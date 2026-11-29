@@ -33,6 +33,8 @@ from ..model import EDITABLE_STATUSES, Unit
 from .dialogs import ChangeTypeDialog
 from .images import ImageCache
 
+_CONTROLLERS = {"human": "human", "ai": "AI", "null": "empty", "network": "network player"}
+
 _READONLY_STATUSES = {
     "not_living": "Not living",
     "undrainable": "Undrainable",
@@ -130,12 +132,26 @@ class UnitPanel(QScrollArea):
         self.subtitle = QLabel()
         self.subtitle.setWordWrap(True)
         self.subtitle.setStyleSheet("color: palette(placeholder-text);")
+        # the unit's side, in its team color: which army is this?
+        self.side_badge = QLabel()
+        self.side_badge.setTextFormat(Qt.TextFormat.PlainText)
+        self.relation = QLabel()
+        side_row = QHBoxLayout()
+        side_row.addWidget(self.side_badge)
+        side_row.addWidget(self.relation)
+        side_row.addStretch(1)
         ident = QVBoxLayout()
         ident.addWidget(self.sprite)
         ident.addWidget(self.title)
+        ident.addLayout(side_row)
         ident.addWidget(self.subtitle)
         ident.addStretch(1)
-        head = QHBoxLayout()
+        self.side_stripe = QFrame()  # a bar in the team color down the header's edge
+        self.side_stripe.setFixedWidth(6)
+        self.header = QWidget()
+        head = QHBoxLayout(self.header)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(self.side_stripe)
         head.addWidget(self.portrait)
         head.addLayout(ident, 1)
 
@@ -214,7 +230,7 @@ class UnitPanel(QScrollArea):
         self.content = QWidget()
         cl = QVBoxLayout(self.content)
         cl.setContentsMargins(0, 0, 0, 0)
-        cl.addLayout(head)
+        cl.addWidget(self.header)
         cl.addLayout(form)
         cl.addWidget(self.status_box)
         cl.addWidget(self.traits_box)
@@ -249,6 +265,40 @@ class UnitPanel(QScrollArea):
 
     # ---- display -------------------------------------------------------------
 
+    def _show_side(self, u: Unit) -> None:
+        side = u.side
+        r, g, b = side.rgb
+        color = f"#{r:02x}{g:02x}{b:02x}"
+        # text that stays readable on any team color (WCAG relative luminance)
+        lum = sum(
+            w * ((c / 255) / 12.92 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4)
+            for w, c in zip((0.2126, 0.7152, 0.0722), (r, g, b), strict=True)
+        )
+        text = "black" if lum > 0.4 else "white"
+        border = f"#{r * 3 // 4:02x}{g * 3 // 4:02x}{b * 3 // 4:02x}"
+        self.side_badge.setText(f"Side {side.number} · {side.name}")
+        self.side_badge.setStyleSheet(
+            f"background: {color}; color: {text}; border: 1px solid {border};"
+            " border-radius: 10px; padding: 2px 10px; font-weight: 600;"
+        )
+        self.side_badge.setToolTip(f"Team color: {side.color}")
+        controller = _CONTROLLERS.get(side.controller, side.controller)
+        relation = side.relation
+        if relation == "player":
+            players = sum(1 for s in u.save.sides if s.is_human)
+            label, tone = ("Your side" if players == 1 else "Human player"), "#2a6fdb"
+        elif relation == "ally":
+            label, tone = f"Ally · {controller}", "#2e9d3a"
+        elif relation == "enemy":
+            label, tone = f"Enemy · {controller}", "#d23a2a"
+        else:
+            label, tone = controller.capitalize(), "palette(placeholder-text)"
+        self.relation.setText(label)
+        self.relation.setStyleSheet(f"color: {tone}; font-weight: 600;")
+        team = side.team_name
+        self.relation.setToolTip(f"Team: {team}" if team else "")
+        self.side_stripe.setStyleSheet(f"background: {color}; border-radius: 3px;")
+
     def set_unit(self, unit: Unit | None) -> None:
         self.unit = unit
         self.empty.setVisible(unit is None)
@@ -278,8 +328,8 @@ class UnitPanel(QScrollArea):
             bits.append(
                 ", ".join(x for x in (race.name if race else st.type.race, st.type.alignment) if x)
             )
-        bits.append(f"side {u.side.number} ({u.side.name})")
         self.subtitle.setText(" · ".join(bits))
+        self._show_side(u)
 
         self.name.blockSignals(True)
         self.name.setText(u.name)

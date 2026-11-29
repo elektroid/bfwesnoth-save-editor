@@ -182,11 +182,10 @@ class HexMapView(QWidget):
         grid = QPen(QColor(0, 0, 0, 60), 1)
         villages = {}
         for side in save.sides:
-            rgb = gd.colors.rep(side.color) if gd else None
             for v in side.tag.tags("village"):
                 vx, vy = v.get_int("x"), v.get_int("y")
                 if vx and vy:
-                    villages[(vx, vy)] = QColor(*rgb) if rgb else QColor("white")
+                    villages[(vx, vy)] = QColor(*side.rgb)
         for y in range(1, m.height + 1):
             for x in range(1, m.width + 1):
                 poly = self._poly(x, y)
@@ -215,7 +214,7 @@ class HexMapView(QWidget):
         r = TILE * self.scale
         dragging = self._mode == "unit" and self.dragged is not None
         for side in save.sides:
-            rgb = self._side_rgb(side)
+            rgb = side.rgb
             for u in side.units:
                 loc = u.location
                 if loc is None or not m.in_bounds(*loc):
@@ -224,9 +223,9 @@ class HexMapView(QWidget):
                 box = poly.boundingRect()
                 if not box.intersects(clip):
                     continue
-                if u is self.selected:
+                if u is self.selected:  # filled with its team color, so its side shows
                     p.setPen(QPen(QColor("white"), max(2.0, r / 14)))
-                    p.setBrush(QColor(255, 255, 255, 60))
+                    p.setBrush(QColor(*rgb, 120))
                     p.drawPolygon(self._shrunk(poly, 0.95))
                 p.setOpacity(0.35 if dragging and u is self.dragged else 1.0)
                 self._draw_unit(p, u, box, rgb, sprites)
@@ -244,15 +243,8 @@ class HexMapView(QWidget):
                 p.drawPolygon(self._shrunk(self._poly(*self.drop_hex), 0.95))
             c = self.mapFromGlobal(self._mouse)
             p.setOpacity(0.85)
-            self._draw_unit(
-                p, u, QRectF(c.x() - r / 2, c.y() - r / 2, r, r), self._side_rgb(u.side), sprites
-            )
+            self._draw_unit(p, u, QRectF(c.x() - r / 2, c.y() - r / 2, r, r), u.side.rgb, sprites)
             p.setOpacity(1.0)
-
-    def _side_rgb(self, side) -> tuple[int, int, int]:
-        gd = self.save.gamedata if self.save else None
-        # a color id the game doesn't know (e.g. from an add-on) gets a plain red
-        return (gd.colors.rep(side.color) if gd else None) or (200, 40, 40)
 
     def _draw_unit(self, p: QPainter, u: Unit, box: QRectF, rgb, sprites: bool) -> None:
         """Sprite (or a dot when zoomed far out), team dot and HP bar inside ``box``."""

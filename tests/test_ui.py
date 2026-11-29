@@ -71,6 +71,24 @@ def test_editor_widgets_edit_the_save(qapp, save):
     ]
 
 
+def test_unit_panel_shows_the_side(qapp, three_sides):
+    from bwes_editor.ui.images import ImageCache
+    from bwes_editor.ui.unitpanel import UnitPanel
+
+    panel = UnitPanel(ImageCache())
+    shown = {}
+    for side in three_sides.sides:
+        panel.set_unit(side.units[0])
+        shown[side.number] = (panel.side_badge.text(), panel.relation.text())
+    assert shown == {
+        1: ("Side 1 · Hero", "Your side"),
+        2: ("Side 2 · Side2", "Enemy · AI"),
+        3: ("Side 3 · Side3", "Ally · AI"),
+    }
+    assert "#00ff00" in panel.side_badge.styleSheet()  # side 3 is green
+    assert "color: black" in panel.side_badge.styleSheet()  # readable on bright green
+
+
 def test_map_hit_testing_round_trips(qapp, save):
     from bwes_editor.ui.images import ImageCache
     from bwes_editor.ui.mapview import HexMapView
@@ -354,6 +372,63 @@ def test_read_only_saves_pan_instead_of_moving(qapp, save):
     _drag(view, start, start - QPoint(30, 0))
     assert hbar.value() == 30 and _by_id(save)["Hero"].location == (1, 1)
     pane.close()
+
+
+def _main_window(tmp_path, monkeypatch, settings=None):
+    from bwes_editor.ui import mainwindow
+
+    for var in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(var, str(tmp_path / var.lower()))
+    monkeypatch.setattr(mainwindow, "best_install", lambda version: (None, False))
+    settings = settings or QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    win = mainwindow.MainWindow(settings)
+    win.resize(1400, 800)
+    win.show()
+    return win, settings
+
+
+def test_save_list_folds_and_remembers(qapp, tmp_path, monkeypatch):
+    win, settings = _main_window(tmp_path, monkeypatch)
+    qapp.processEvents()
+    panel, split = win.saves_panel, win.split
+    split.setSizes([450, 950])
+    before = split.sizes()[0]  # (Qt fits the sizes to the window)
+    win.show_list_act.trigger()  # F9 / View ▸ Show save list
+    qapp.processEvents()
+    assert panel.folded and not win.browser.isVisible() and panel.strip.isVisible()
+    assert split.sizes()[0] == panel.strip_width() < 50
+    assert not win.show_list_act.isChecked()
+
+    panel.strip.clicked.emit()  # clicking the strip unfolds to the old width
+    qapp.processEvents()
+    assert not panel.folded and win.browser.isVisible() and win.show_list_act.isChecked()
+    assert split.sizes()[0] == before
+
+    panel.fold_btn.click()
+    win.close()
+    win2, _ = _main_window(tmp_path, monkeypatch, settings)
+    qapp.processEvents()
+    assert win2.saves_panel.folded
+    win2.saves_panel.set_folded(False)
+    qapp.processEvents()
+    assert win2.split.sizes()[0] == before
+    win2.close()
+
+
+def test_dragging_the_save_list_closed_folds_it(qapp, tmp_path, monkeypatch):
+    win, _ = _main_window(tmp_path, monkeypatch)
+    qapp.processEvents()
+    split = win.split
+    split.setSizes([400, 1000])
+    before = split.sizes()[0]
+    split.splitterMoved.emit(before, 1)
+    split.setSizes([0, 1400])  # what dragging the handle to the left edge does
+    split.splitterMoved.emit(0, 1)
+    qapp.processEvents()
+    assert win.saves_panel.folded and split.sizes()[0] == win.saves_panel.strip_width()
+    win.saves_panel.set_folded(False)
+    assert split.sizes()[0] == before
+    win.close()
 
 
 def test_main_window_open_edit_save(qapp, save, tmp_path, monkeypatch):

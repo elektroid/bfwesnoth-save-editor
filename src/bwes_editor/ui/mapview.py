@@ -490,9 +490,9 @@ class HexMapView(QWidget):
 class MapPane(QWidget):
     """The map in a scroll area, with a zoom bar.
 
-    The wheel scrolls (Shift+wheel sideways); Ctrl+wheel and a touchpad pinch zoom
-    around the cursor. In *fit* mode, the default, the whole map stays fitted to the
-    pane as it resizes; any other zoom leaves fit mode.
+    The wheel and a touchpad pinch zoom around the cursor; Shift+wheel scrolls
+    sideways. In *fit* mode, the default, the whole map stays fitted to the pane as it
+    resizes; any other zoom leaves fit mode.
     """
 
     zoomChanged = Signal(float)  # noqa: N815 - scale
@@ -530,7 +530,7 @@ class MapPane(QWidget):
         self.level.setMinimumWidth(self.level.fontMetrics().horizontalAdvance("8888 %"))
         self.level.setToolTip("Zoom level (100 % is the game's own size)")
         hint = QLabel(
-            "Drag a unit to move it, drag the map to pan · Ctrl+wheel or pinch zooms · "
+            "Wheel or pinch zooms · drag a unit to move it, drag the map to pan · "
             "right-click a hex for more"
         )
         hint.setStyleSheet("color: palette(placeholder-text);")
@@ -669,16 +669,16 @@ class MapPane(QWidget):
         return False
 
     def _wheel(self, e: QWheelEvent) -> bool:
-        mods = e.modifiers()
+        # Every vertical wheel event zooms, whatever the device: telling mice from
+        # touchpads by pixelDelta()/phase() is unreliable (some X11 mouse drivers
+        # report pixel deltas too).
         dy = e.angleDelta().y()
         if not dy:
-            return False  # horizontal scrolling, handled by the scroll area
-        if mods & Qt.KeyboardModifier.ShiftModifier:  # Shift+wheel scrolls sideways
+            return False  # sideways (tilt wheel, touchpad): the scroll area scrolls
+        if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:  # Shift+wheel: sideways
             bar = self.scroll.horizontalScrollBar()
             bar.setValue(bar.value() - dy)
             return True
-        if not mods & Qt.KeyboardModifier.ControlModifier:
-            return False  # plain wheel / touchpad scrolling: the scroll area scrolls
         anchor = self.scroll.viewport().mapFromGlobal(e.globalPosition())
         self.zoom_to(self.scale * ZOOM_STEP ** (dy / 120), anchor)
         return True

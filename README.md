@@ -54,7 +54,7 @@ uv run bwes-editor path/to/save.gz # open one directly
 2. Choose a side, then a unit in the **Units** tab or on the **Map** tab, and change it in the panel on the right.
    - On the map, click a unit to select it and **drag it to another hex to move it**. While you drag, the target hex turns green, or red with the reason when the unit can't go there (occupied, impassable). Dragging near the edge scrolls the map, and **Esc** cancels.
    - Right-click a hex to move the selected unit there or to place a unit from the recall list. **Shift+click** an empty hex also moves the selected unit there.
-   - The **mouse wheel** scrolls the map (**Shift+wheel** sideways), and dragging empty ground moves it. **Ctrl+wheel** or a **touchpad pinch** zooms around the cursor. The map opens fitted to the pane; the bar above it shows the zoom level and has **Fit** (`0`, `Ctrl+0`) and **1:1**, the game's own size (`1`, `Ctrl+1`). `+` and `-` zoom as well.
+   - The **mouse wheel** or a **touchpad pinch** zooms around the cursor. Drag empty ground, use the scrollbars or **Shift+wheel** to move the map. The map opens fitted to the pane; the bar above it shows the zoom level and has **Fit** (`0`, `Ctrl+0`) and **1:1**, the game's own size (`1`, `Ctrl+1`). `+` and `-` zoom as well.
    - **F9** hides the save list.
 3. **Ctrl+S** saves. Then, in Wesnoth, open **Load Game** and load that save.
 

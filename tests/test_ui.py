@@ -140,7 +140,7 @@ def test_map_opens_fitted_and_refits(qapp, save, tmp_path):
     pane.close()
 
 
-def test_wheel_scrolls_and_ctrl_wheel_zooms(qapp, save):
+def test_wheel_zooms_around_the_cursor(qapp, save):
     from bwes_editor.ui.mapview import MAX_SCALE
 
     pane = _pane(qapp, save)
@@ -149,28 +149,28 @@ def test_wheel_scrolls_and_ctrl_wheel_zooms(qapp, save):
     hbar, vbar = pane.scroll.horizontalScrollBar(), pane.scroll.verticalScrollBar()
     anchor = QPoint(vp.width() // 2 + 30, vp.height() // 2 - 20)
 
-    # the plain wheel scrolls, like any scroll area; Shift+wheel scrolls sideways
-    vbar.setValue(0)
-    hbar.setValue(0)
-    _wheel(qapp, pane, anchor, -120)
-    assert pane.scale == 1.5 and vbar.value() > 0
-    _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ShiftModifier)
-    assert pane.scale == 1.5 and hbar.value() > 0
-    _wheel(qapp, pane, anchor, -40, touchpad=True)
-    assert pane.scale == 1.5
-
     def under_cursor():
         p = QPointF(view.mapFrom(vp, anchor))
         return p.x() / view.scale, p.y() / view.scale
 
-    # Ctrl+wheel zooms around the cursor
     before = under_cursor()
-    _wheel(qapp, pane, anchor, 120, Qt.KeyboardModifier.ControlModifier)
+    _wheel(qapp, pane, anchor, 120)
     assert pane.scale == pytest.approx(1.5 * 1.25)
     after = under_cursor()
     assert abs(after[0] - before[0]) <= 1 and abs(after[1] - before[1]) <= 1
-    _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ControlModifier, touchpad=True)
+    _wheel(qapp, pane, anchor, -120)
     assert pane.scale == pytest.approx(1.5)
+
+    # wheels that report pixel deltas or scroll phases (some mouse drivers do) zoom too
+    _wheel(qapp, pane, anchor, 120, touchpad=True)
+    assert pane.scale == pytest.approx(1.5 * 1.25)
+    _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ControlModifier)
+    assert pane.scale == pytest.approx(1.5)
+
+    # Shift+wheel scrolls sideways instead
+    hbar.setValue(0)
+    _wheel(qapp, pane, anchor, -120, Qt.KeyboardModifier.ShiftModifier)
+    assert pane.scale == pytest.approx(1.5) and hbar.value() > 0
 
     # a real wheel event arrives at the map first; it must zoom once, not also scroll
     pos = view.mapFrom(vp, anchor)
@@ -181,13 +181,14 @@ def test_wheel_scrolls_and_ctrl_wheel_zooms(qapp, save):
         QPoint(),
         QPoint(0, 120),
         Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.ControlModifier,
+        Qt.KeyboardModifier.NoModifier,
         Qt.ScrollPhase.NoScrollPhase,
         False,
     )
+    vbar_before = vbar.value()
     QtWidgets.QApplication.sendEvent(view, ev)
     assert pane.scale == pytest.approx(1.5 * 1.25)
-    assert hbar.value() > hbar_before  # anchored, not reset
+    assert hbar.value() > hbar_before and vbar.value() > vbar_before  # anchored
 
     # a touchpad pinch zooms by its own factor, once
     pane.zoom_to(1.0)
@@ -207,7 +208,7 @@ def test_wheel_scrolls_and_ctrl_wheel_zooms(qapp, save):
     assert pane.scale == pytest.approx(1.2)
 
     for _ in range(20):
-        _wheel(qapp, pane, anchor, 120, Qt.KeyboardModifier.ControlModifier)
+        _wheel(qapp, pane, anchor, 120)
     assert pane.scale == MAX_SCALE and not pane.zoom_in_btn.isEnabled()
     pane.close()
 

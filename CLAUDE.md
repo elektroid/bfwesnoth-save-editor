@@ -50,6 +50,7 @@ Launch the editor, then:
   - `model/`: Save / Side / Unit domain objects over the WML tree, effective-stat computation (`stats.py`), hex geometry (`hexgrid.py`), all edit operations
   - `saves/`: save discovery, summaries (with a JSON cache), backup and write
   - `ui/`: PySide6 widgets (`mainwindow`, `browser`, `editor`, `unitpanel`, `mapview`, `dialogs`); slow work runs off the GUI thread via `ui/tasks.run_async`
+  - `ui/mapview.py`: `HexMapView` paints and hit-tests the map; `MapPane` wraps it in a scroll area and owns zoom (fit mode by default, wheel/pinch around the cursor, drag to pan). Wheel and gesture events are handled in an event filter on both the view and the viewport and must be `accept()`ed, or Qt propagates them to the parent and they act twice. Never let an exception escape `paintEvent` with a painter still active: it segfaults.
   - `app.py`: the `bwes-editor` entry point
 - **Testing:** UI tests run with `QT_QPA_PLATFORM=offscreen`. `tests/test_engine.py` (opt-in, `BWES_ENGINE_TESTS=1`) edits a copy of a real mid-scenario save, loads it in the real game headless (`SDL_VIDEODRIVER=offscreen`, private `--userdata-dir` under `~/.cache/bwes-editor/engine-test-userdata`, a Lua `preload` event printing units with `std_print`) and compares every unit with our computation. The SDL `dummy` video driver does not work; the first run builds the game cache (~2 min).
 - Wesnoth deletes old autosaves while it runs, so real-save tests must tolerate a file vanishing between collection and run.

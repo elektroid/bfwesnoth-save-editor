@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QSplitter,
     QTableView,
@@ -28,7 +27,7 @@ from PySide6.QtWidgets import (
 from ..model import Save, SaveKind, Side, Unit
 from .dialogs import AddUnitDialog
 from .images import ImageCache, color_swatch
-from .mapview import HexMapView
+from .mapview import MapPane
 from .unitpanel import UnitPanel
 
 UNIT_ROLE = Qt.ItemDataRole.UserRole + 10
@@ -231,31 +230,12 @@ class SaveEditor(QWidget):
         ul.addWidget(self.table, 1)
 
         # map
-        self.mapview = HexMapView(images)
-        self.map_scroll = QScrollArea()
-        self.map_scroll.setWidget(self.mapview)
-        self.map_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        zoom_in, zoom_out = QPushButton("+"), QPushButton("−")
-        for b in (zoom_in, zoom_out):
-            b.setFixedWidth(32)
-        hint = QLabel(
-            "Click a unit to select it · right-click a hex to move or place units · "
-            "Shift+click moves the selected unit · Ctrl+wheel zooms"
-        )
-        hint.setStyleSheet("color: palette(placeholder-text);")
-        hint.setWordWrap(True)
-        map_bar = QHBoxLayout()
-        map_bar.addWidget(hint, 1)
-        map_bar.addWidget(zoom_out)
-        map_bar.addWidget(zoom_in)
-        map_tab = QWidget()
-        ml = QVBoxLayout(map_tab)
-        ml.addLayout(map_bar)
-        ml.addWidget(self.map_scroll, 1)
+        self.map_pane = MapPane(images)
+        self.mapview = self.map_pane.view
 
         self.tabs = QTabWidget()
         self.tabs.addTab(units_tab, "Units")
-        self.map_index = self.tabs.addTab(map_tab, "Map")
+        self.map_index = self.tabs.addTab(self.map_pane, "Map")
 
         self.panel = UnitPanel(images)
 
@@ -310,8 +290,6 @@ class SaveEditor(QWidget):
         self.panel.status.connect(self.status)
         self.mapview.unitClicked.connect(self.select_unit)
         self.mapview.moveRequested.connect(self._move_requested)
-        zoom_in.clicked.connect(lambda: self.mapview.zoom(1.25))
-        zoom_out.clicked.connect(lambda: self.mapview.zoom(0.8))
         self.tabs.currentChanged.connect(lambda _: self._scroll_map_to(self.panel.unit))
 
     # ---- loading -------------------------------------------------------------
@@ -375,7 +353,7 @@ class SaveEditor(QWidget):
             human = next((i for i, s in enumerate(save.sides) if s.is_human), 0)
             self.side_combo.setCurrentIndex(human)
             self.tabs.setTabEnabled(self.map_index, save.map() is not None)
-            self.mapview.set_save(save)
+            self.map_pane.set_save(save)
             if save.map() is None:
                 self.tabs.setCurrentIndex(0)
         finally:
@@ -463,9 +441,7 @@ class SaveEditor(QWidget):
     def _scroll_map_to(self, unit: Unit | None) -> None:
         if unit is None or self.tabs.currentIndex() != self.map_index:
             return
-        c = self.mapview.unit_center(unit)
-        if c is not None:
-            self.map_scroll.ensureVisible(int(c.x()), int(c.y()), 160, 160)
+        self.map_pane.ensure_visible(unit)
 
     def select_unit(self, unit: Unit) -> None:
         if self.save is None:

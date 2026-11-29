@@ -44,12 +44,15 @@ Launch the editor, then:
 - **GUI:** PySide6 (Qt 6), a good fit for the KDE/Wayland desktop. Depend on `PySide6-Essentials` (Core/Gui/Widgets/Svg), not the `PySide6` meta-package, which pulls in WebEngine and grows the venv from 275 MB to 700 MB.
 - **License:** GPL-2.0-or-later, the same as Wesnoth, so we can adapt its code (e.g. `data/tools/wesnoth/wmlparser3.py`, color-range logic). Keep upstream copyright notices on anything adapted.
 - **Tooling:** ruff (lint and format) and pytest
-- **Layout:** `src/bwes_editor/` with these planned subpackages:
-  - `wml/` (**done**): lossless WML parser and writer, compressed file I/O, atomic writes (no preprocessor, which saves never need)
-  - `saves/`: save discovery, kind detection, summaries, backup and write
-  - `gamedata/`: finds the install, preprocesses and caches unit types and terrain, resolves images, team colors
-  - `model/`: Save / Side / Unit domain objects over the WML tree, effective-stat computation
-  - `ui/`: PySide6 widgets
+- **Layout:** `src/bwes_editor/` (all of v1 is implemented):
+  - `wml/`: lossless WML parser and writer, compressed file I/O, atomic writes (no preprocessor, which saves never need)
+  - `gamedata/`: finds the install, preprocesses and caches unit types and terrain, resolves images, team colors, race name generators
+  - `model/`: Save / Side / Unit domain objects over the WML tree, effective-stat computation (`stats.py`), hex geometry (`hexgrid.py`), all edit operations
+  - `saves/`: save discovery, summaries (with a JSON cache), backup and write
+  - `ui/`: PySide6 widgets (`mainwindow`, `browser`, `editor`, `unitpanel`, `mapview`, `dialogs`); slow work runs off the GUI thread via `ui/tasks.run_async`
+  - `app.py`: the `bwes-editor` entry point
+- **Testing:** UI tests run with `QT_QPA_PLATFORM=offscreen`. `tests/test_engine.py` (opt-in, `BWES_ENGINE_TESTS=1`) edits a copy of a real mid-scenario save, loads it in the real game headless (`SDL_VIDEODRIVER=offscreen`, private `--userdata-dir` under `~/.cache/bwes-editor/engine-test-userdata`, a Lua `preload` event printing units with `std_print`) and compares every unit with our computation. The SDL `dummy` video driver does not work; the first run builds the game cache (~2 min).
+- Wesnoth deletes old autosaves while it runs, so real-save tests must tolerate a file vanishing between collection and run.
 
 ## Save format: facts verified against 1.18.7 saves and engine source
 
@@ -84,13 +87,15 @@ Mid-scenario saves *also* contain `[replay_start]` and `[replay]` (the history u
 
 ## Game data (runtime)
 
-- Find installs under `/usr/share/games/wesnoth/<ver>`, `/usr/share/wesnoth`, and `/usr/local/share/wesnoth`, plus add-ons in `~/.local/share/wesnoth/<ver>/data/add-ons`. Pick the one matching the save's `version=`.
+- Find installs through the binaries on `PATH` (`wesnoth`, `wesnoth-1.NN`): `--version`, `--data-path` (e.g. `/usr/share/games/wesnoth/1.18`, printed without a newline) and `--userdata-path` (`~/.config/wesnoth-1.18`). Add-ons live in `<userdata>/data/add-ons` (`~/.config/wesnoth-<ver>/data/add-ons`). Pick the install matching the save's `version=` series, else the newest one with a warning (e.g. 1.16 saves with 1.18 data).
 - Unit types use macros, so preprocess them with the matching binary: `wesnoth-1.18 --preprocess <data>/data/core/units.cfg <outdir>`, which takes about 1 s and yields 308 `[unit_type]`. Cache the result in `~/.cache/bwes-editor/<version>/`. Campaign-specific unit types (e.g. `Dacyn L2`) live in `data/campaigns/<Campaign>/units`, so preprocess with the campaign define (`campaign_define=` in the save) as well.
 - Wesnoth's own cache (`~/.config/wesnoth-<ver>/cache/cache-v<ver>-<hash>.gz`) is fully preprocessed plain WML, but it is hash-named and may be missing. Use it only as a fallback.
 - Images resolve against binary paths: `data/core/images/`, the campaign's `images/`, and add-ons. Sprites are PNG and portraits are often `.webp`. Image paths can carry IPF suffixes such as `~RC(magenta>red)`.
 - Team colors: `~RC(magenta>X)` maps the `[color_palette] magenta=` palette onto `[color_range] id=X` (`data/core/team-colors.cfg`). Port the algorithm from `src/color_range.cpp` (`recolor_range`).
 - Mini-map colors: the engine looks up a terrain's `id` in the same `[color_range]` table (`src/minimap.cpp`). Terrain codes in `map_data=` (`Gg`, `Re^Gvs`, `1 Ke` = side-1 keep) map to ids through `[terrain_type] string=`.
-- Start-of-scenario saves have no `map_data`, so no mini-map is shown for them.
+- Start-of-scenario saves have no `map_data`, so no mini-map is shown for them. `map_data` includes a 1-hex border, so save coordinates `x,y` index `rows[y][x]` directly. Even save columns (odd 0-based columns) are drawn half a hex lower (`model/hexgrid.py`).
+- Translatable names can carry a context prefix (`female^Mage`, `race+female^Dwarf`): display only what follows the last `^`, as `sgettext` does (`gamedata.ui_text`). Female units use a trait's `female_name=`.
+- `[race]` has no `name=`: its display name is `male_name=` (or `plural_name=`). Unit names come from `<gender>_name_generator=` / `name_generator=` (a small context-free grammar, ported) or else the `<gender>_names=` / `names=` list (the engine builds a Markov chain from it; we pick from the list). Undead, bats, horses and similar races have no names.
 
 ## Conventions
 

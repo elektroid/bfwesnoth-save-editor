@@ -18,8 +18,8 @@ classifiers = [
 ]
 
 # Uncomment once the app entry point exists:
-# [project.scripts]
-# bwes-editor = "bwes_editor.app:main"
+[project.scripts]
+bwes-editor = "bwes_editor.app:main"
 
 [dependency-groups]
 dev = [

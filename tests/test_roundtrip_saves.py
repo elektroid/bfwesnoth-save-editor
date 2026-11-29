@@ -29,7 +29,10 @@ SAVES = _save_files()
 @pytest.mark.skipif(not SAVES, reason="no Wesnoth saves found on this machine")
 @pytest.mark.parametrize("path", SAVES, ids=lambda p: f"{p.parent.parent.name}/{p.name}")
 def test_save_round_trips_byte_for_byte(path: Path):
-    text, _ = read_text(path)
+    try:
+        text, _ = read_text(path)
+    except FileNotFoundError:
+        pytest.skip("the game removed this save (autosave rotation) during the run")
     out = write(parse(text))
     if out != text:
         i = next((i for i, (a, b) in enumerate(zip(out, text, strict=False)) if a != b), None)

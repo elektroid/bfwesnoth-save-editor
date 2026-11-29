@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QUrl
+from PySide6.QtCore import QEvent, QSettings, Qt, QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -136,8 +136,8 @@ class MainWindow(QMainWindow):
 
         view = self.menuBar().addMenu("&View")
         action(
-            "&Reload save list",
-            lambda: self.browser.reload(),
+            "&Refresh save list",
+            lambda: self.browser.refresh(),
             QKeySequence.StandardKey.Refresh,
             view,
         )
@@ -393,6 +393,12 @@ class MainWindow(QMainWindow):
         self.revert_act.setEnabled(dirty)
         name = save.path.name if save and save.path else ""
         self.setWindowTitle(f"{'*' if dirty else ''}{name}{' — ' if name else ''}bwes-editor")
+
+    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+        # coming back from the game: pick up saves written meanwhile
+        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.browser.schedule_refresh()
+        super().changeEvent(e)
 
     def closeEvent(self, e: QCloseEvent) -> None:  # noqa: N802
         if not self.maybe_discard():

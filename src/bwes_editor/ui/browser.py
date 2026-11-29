@@ -1,13 +1,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The save browser: every save grouped by campaign, newest first."""
+"""The save browser: every save grouped by campaign, newest first.
+
+The list keeps itself current: it watches the save folders, and re-reads only the
+files whose modification time or size changed (also when asked to, with F5 or the
+refresh button, and when the window is activated).
+"""
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import (
+    QFileSystemWatcher,
+    QModelIndex,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -15,6 +28,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QToolButton,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -75,12 +89,34 @@ class SaveBrowser(QWidget):
         self._loading = 0
         self._groups: dict[str, tuple[QStandardItem, QStandardItem]] = {}
         self._rows: dict[str, list[QStandardItem]] = {}
+        self._stamps: dict[str, tuple[float, int]] = {}  # (mtime, size) as listed
+        self._unreadable: set[str] = set()
+        self._busy = False  # a (re)load is reading files
+        self._again = False  # a refresh was asked for meanwhile
+
+        # file events come in bursts (Wesnoth writes a save, then deletes an old
+        # autosave): wait for the burst to end
+        self._debounce = QTimer(self, singleShot=True, interval=700)
+        self._debounce.timeout.connect(self.refresh)
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(lambda _path: self.schedule_refresh())
 
         self.search = QLineEdit(placeholderText="Filter saves…", clearButtonEnabled=True)
         self.kind = QComboBox()
         self.kind.addItem("All kinds", None)
         for k in (SaveKind.MID, SaveKind.START, SaveKind.REPLAY):
             self.kind.addItem(k.label, k.value)
+        self.refresh_btn = QToolButton()
+        icon = QIcon.fromTheme("view-refresh")
+        if icon.isNull():
+            self.refresh_btn.setText("⟳")
+        else:
+            self.refresh_btn.setIcon(icon)
+        self.refresh_btn.setAutoRaise(True)
+        self.refresh_btn.setToolTip(
+            "Refresh the list (F5)\nIt also refreshes by itself when saves appear or change."
+        )
+        self.refresh_btn.clicked.connect(self.refresh)
         self.status = QLabel()
         self.status.setStyleSheet("color: palette(placeholder-text);")
 
@@ -107,6 +143,7 @@ class SaveBrowser(QWidget):
         top = QHBoxLayout()
         top.addWidget(self.search, 1)
         top.addWidget(self.kind)
+        top.addWidget(self.refresh_btn)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(top)
@@ -120,19 +157,67 @@ class SaveBrowser(QWidget):
 
     def set_dirs(self, dirs: list[SaveDir]) -> None:
         self.dirs = dirs
+        old = self.watcher.directories()
+        if old:
+            self.watcher.removePaths(old)
+        existing = [str(d.path) for d in dirs if d.path.is_dir()]
+        if existing:
+            self.watcher.addPaths(existing)
         self.reload()
 
+    def _list_files(self) -> dict[str, tuple[SaveDir, Path]]:
+        return {str(p): (d, p) for d in self.dirs for p in list_save_files(d.path)}
+
     def reload(self) -> None:
+        """Rebuild the whole list (after the folders changed)."""
         self.model.removeRows(0, self.model.rowCount())
         self._groups.clear()
         self._rows.clear()
-        files = [(d, p) for d in self.dirs for p in list_save_files(d.path)]
+        self._stamps.clear()
+        self._unreadable.clear()
+        files = list(self._list_files().values())
         self._loading += 1
         if not files:
             self.status.setText("No saves found. Use File ▸ Open… or Settings ▸ Save folders…")
             return
         self.status.setText(f"Reading {len(files)} saves…")
+        self._read(files, full=True)
+
+    def schedule_refresh(self) -> None:
+        """Refresh soon (coalesces bursts of file events)."""
+        self._debounce.start()
+
+    def refresh(self) -> None:
+        """Bring the list up to date: drop deleted saves, (re)read new and changed ones.
+
+        Keeps the selection, sort order, filter and collapsed campaigns.
+        """
+        self._debounce.stop()
+        if self._busy:
+            self._again = True
+            return
+        files = self._list_files()
+        for path in [p for p in self._rows if p not in files]:
+            self._remove(path)
+        changed = []
+        for key, (d, p) in files.items():
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if self._stamps.get(key) != (st.st_mtime, st.st_size):
+                changed.append((d, p))
+        if changed:
+            self.status.setText(f"Reading {len(changed)} new or changed saves…")
+            self._read(changed, full=False)
+        else:
+            self._show_count()
+
+    def _read(self, files: list[tuple[SaveDir, Path]], full: bool) -> None:
+        """Summarize ``files`` off the GUI thread, adding rows as they come."""
+        self._busy = True
         token = self._loading
+        selected = self.current_path()
 
         def work(report):
             for d, p in files:
@@ -140,15 +225,42 @@ class SaveBrowser(QWidget):
             self.cache.flush()
             return len(files)
 
+        def done(_n: int) -> None:
+            self._busy = False
+            if token != self._loading:
+                return
+            if full:
+                self._finished()
+            else:
+                self._show_count()
+                if selected and self.current_path() != selected:
+                    self.select_path(Path(selected))
+            if self._again:
+                self._again = False
+                self.refresh()
+
+        def failed(msg: str) -> None:
+            self._busy = False
+            self.status.setText("Error reading saves: " + msg.splitlines()[0])
+
         run_async(
             work,
-            on_done=lambda n: token == self._loading and self._finished(n),
+            on_done=done,
             on_progress=lambda item: token == self._loading and self._add(*item),
-            on_error=lambda msg: self.status.setText("Error reading saves: " + msg.splitlines()[0]),
+            on_error=failed,
         )
 
-    def _finished(self, n: int) -> None:
+    def _show_count(self) -> None:
+        n = len(self._rows)
         self.status.setText(f"{n} saves in {len(self.dirs)} folder(s)")
+        # an unreadable save that was just written may have been caught half-written
+        # by the game (writes that don't touch the folder aren't watched): look again
+        now = time.time()
+        if any(now - self._stamps[p][0] < 30 for p in self._unreadable if p in self._stamps):
+            QTimer.singleShot(2000, self.refresh)
+
+    def _finished(self) -> None:
+        self._show_count()
         self.view.sortByColumn(MODIFIED, Qt.SortOrder.DescendingOrder)
         self.view.expandAll()
         for c in range(1, len(COLUMNS)):
@@ -167,6 +279,7 @@ class SaveBrowser(QWidget):
             name = "Multiplayer"
         key = f"{name}\0{d.series}"
         entry = self._groups.get(key)
+        created = entry is None
         if entry is None:
             label = f"{name}  ({d.label})" if len(self.dirs) > 1 else name
             g = QStandardItem(label)
@@ -185,6 +298,8 @@ class SaveBrowser(QWidget):
         # campaigns sort by their most recent save, like the game's Load dialog
         if s.mtime > (newest.data(SORT_ROLE) or 0.0):
             newest.setData(s.mtime, SORT_ROLE)
+        if created:
+            self.view.expand(self.proxy.mapFromSource(g.index()))
         return g
 
     def _items(self, s: SaveSummary) -> list[QStandardItem]:
@@ -222,24 +337,49 @@ class SaveBrowser(QWidget):
         return items
 
     def _add(self, d: SaveDir, s: SaveSummary) -> None:
+        if s.path in self._rows:  # changed on disk: replace its row
+            self._remove(s.path)
         g = self._group(d, s)
         items = self._items(s)
         g.appendRow(items)
         self._rows[s.path] = items
+        self._stamps[s.path] = (s.mtime, s.size)
+        if s.error:
+            self._unreadable.add(s.path)
+
+    def _remove(self, path: str) -> None:
+        items = self._rows.pop(path, None)
+        self._stamps.pop(path, None)
+        self._unreadable.discard(path)
+        if items is None:
+            return
+        g = items[0].parent()
+        if g is None:
+            return
+        g.removeRow(items[0].row())
+        key = next((k for k, (grp, _) in self._groups.items() if grp is g), None)
+        if g.rowCount() == 0:  # the campaign's last save is gone
+            self.model.removeRow(g.row())
+            if key is not None:
+                del self._groups[key]
+        elif key is not None:
+            newest = self._groups[key][1]
+            times = [g.child(r, MODIFIED).data(SORT_ROLE) or 0.0 for r in range(g.rowCount())]
+            newest.setData(max(times), SORT_ROLE)
 
     def refresh_file(self, path: Path) -> None:
-        """Re-read one save after it was written (or newly created)."""
+        """Re-read one save right away (after the editor wrote it)."""
         s = self.cache.get(path)
         self.cache.flush()
-        old = self._rows.pop(str(path), None)
-        if old is not None:
-            parent = old[0].parent()
-            if parent is not None:
-                parent.removeRow(old[0].row())
         d = next((d for d in self.dirs if Path(path).parent == d.path), None)
         if d is not None:
             self._add(d, s)
-            self.view.expandAll()
+        else:
+            self._remove(str(path))
+
+    def current_path(self) -> str | None:
+        idx = self.view.currentIndex()
+        return idx.data(PATH_ROLE) if idx.isValid() else None
 
     def select_path(self, path: Path) -> None:
         items = self._rows.get(str(path))

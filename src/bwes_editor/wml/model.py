@@ -31,6 +31,10 @@ class Part:
     kind: PartKind = PartKind.QUOTED
     translatable: bool = False
     textdomain: str | None = None  # only meaningful when translatable
+    # The source repeated its ``#textdomain`` line although the domain was already in
+    # effect. The engine's writer does that after each top-level chunk, where it
+    # resets to "wesnoth" while readers carry on; kept so files round-trip exactly.
+    repeat_domain: bool = False
 
 
 @dataclass(slots=True)

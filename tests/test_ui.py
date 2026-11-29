@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -372,6 +373,88 @@ def test_read_only_saves_pan_instead_of_moving(qapp, save):
     _drag(view, start, start - QPoint(30, 0))
     assert hbar.value() == 30 and _by_id(save)["Hero"].location == (1, 1)
     pane.close()
+
+
+def _write_copy(save, path, gold=None, campaign=None):
+    if gold is not None:
+        save.sides[0].gold = gold
+    if campaign is not None:
+        save.root.set("campaign_name", campaign)
+    write_save(save, path, backup_dir=path.parent.parent / "unused")
+
+
+@pytest.fixture
+def browser(qapp, save, tmp_path):
+    from bwes_editor.saves import SaveDir, SummaryCache
+    from bwes_editor.ui.browser import SaveBrowser
+
+    folder = tmp_path / "saves"
+    folder.mkdir()
+    for name, gold in (("TC-One.gz", 100), ("TC-Two.gz", 200)):
+        _write_copy(save, folder / name, gold=gold)
+    b = SaveBrowser(SummaryCache(tmp_path / "summaries.json"))
+    b.resize(900, 500)
+    b.show()
+    b.set_dirs([SaveDir(folder, "1.18")])
+    pump(qapp, lambda: "saves in" in b.status.text())
+    yield b, folder
+    b.close()
+
+
+def _listed(b):
+    """{file name: gold column} for every save row in the list."""
+    from bwes_editor.ui.browser import PATH_ROLE
+
+    out = {}
+    for g in range(b.model.rowCount()):
+        group = b.model.item(g, 0)
+        for r in range(group.rowCount()):
+            out[Path(group.child(r, 0).data(PATH_ROLE)).name] = group.child(r, 4).text()
+    return out
+
+
+def test_refresh_picks_up_new_changed_and_deleted_saves(qapp, save, browser):
+    import os
+
+    b, folder = browser
+    assert _listed(b) == {"TC-One.gz": "100", "TC-Two.gz": "200"}
+    b.select_path(folder / "TC-One.gz")
+    group = b.proxy.mapFromSource(b.model.item(0, 0).index())
+
+    _write_copy(save, folder / "TC-Three.gz", gold=300)
+    _write_copy(save, folder / "TC-Two.gz", gold=222)
+    st = (folder / "TC-Two.gz").stat()  # make sure the change is visible to the stat check
+    os.utime(folder / "TC-Two.gz", (st.st_atime, st.st_mtime + 5))
+    (folder / "TC-One.gz").unlink()
+    b.refresh()
+    pump(qapp, lambda: _listed(b) == {"TC-Two.gz": "222", "TC-Three.gz": "300"})
+    assert b.status.text().startswith("2 saves in")
+
+    # a campaign whose last save is deleted disappears; a new one appears, expanded
+    b.view.collapse(group)
+    _write_copy(save, folder / "OC-New.gz", campaign="Other Campaign")
+    b.refresh()
+    pump(qapp, lambda: "OC-New.gz" in _listed(b))
+    groups = {b.model.item(g, 0).text(): b.model.item(g, 0) for g in range(b.model.rowCount())}
+    assert set(groups) == {"Test Campaign", "Other Campaign"}
+
+    def expanded(name):
+        return b.view.isExpanded(b.proxy.mapFromSource(groups[name].index()))
+
+    assert expanded("Other Campaign") and not expanded("Test Campaign")  # collapsed stays so
+    (folder / "OC-New.gz").unlink()
+    b.refresh()
+    pump(qapp, lambda: b.model.rowCount() == 1)
+
+
+def test_save_list_follows_the_folder_by_itself(qapp, save, browser):
+    b, folder = browser
+    b.select_path(folder / "TC-Two.gz")
+    _write_copy(save, folder / "TC-Autosave.gz", gold=5)  # e.g. the game autosaving
+    pump(qapp, lambda: "TC-Autosave.gz" in _listed(b), timeout=10)
+    assert b.current_path() == str(folder / "TC-Two.gz")  # the selection stays
+    (folder / "TC-Autosave.gz").unlink()  # autosave rotation
+    pump(qapp, lambda: "TC-Autosave.gz" not in _listed(b), timeout=10)
 
 
 def _main_window(tmp_path, monkeypatch, settings=None):

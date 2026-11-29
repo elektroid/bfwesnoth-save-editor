@@ -36,7 +36,7 @@ class _Writer:
         for p in a.parts:
             if not first:
                 out.append(" +\n")
-            if p.translatable and p.textdomain != self.domain:
+            if p.translatable and (p.textdomain != self.domain or p.repeat_domain):
                 self.domain = p.textdomain or DEFAULT_TEXTDOMAIN
                 out.append(f"#textdomain {self.domain}\n")
             out.append(indent)

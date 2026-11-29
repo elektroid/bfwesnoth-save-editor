@@ -49,6 +49,24 @@ def test_textdomain_line_only_when_domain_changes():
     assert write(doc) == ('#textdomain wesnoth-ei\na=_"x"\nb=_"x"\n#textdomain wesnoth\nc=_"y"\n')
 
 
+def test_repeated_textdomain_line_is_kept():
+    # the engine's writer resets its domain at each top-level chunk and may restate
+    # the domain that a reader still has in effect (seen in EI-Soradoc's snapshot)
+    text = (
+        "#textdomain wesnoth-ei\n"
+        'a=_"one"\n'
+        "[snapshot]\n"
+        "#textdomain wesnoth-ei\n"
+        '\tname=_"Soradoc"\n'
+        '\tnext=_"two"\n'
+        "[/snapshot]\n"
+    )
+    assert write(parse(text)) == text
+    # it belongs to the value right below it only
+    text2 = '#textdomain wesnoth-ei\na=_"one"\n#textdomain wesnoth-ei\nb=1\nc=_"two"\n'
+    assert write(parse(text2)) == '#textdomain wesnoth-ei\na=_"one"\nb=1\nc=_"two"\n'
+
+
 def test_default_domain_needs_no_textdomain_line():
     doc = Document(Tag(""))
     doc.root.append(Attribute("a", translatable("x", "wesnoth")))

@@ -13,6 +13,7 @@ You can browse your saves, open one to see the turn, sides, gold and units, and 
 - Finds your Wesnoth save folders automatically (`~/.config/wesnoth-1.*/saves`); add more under **Settings ▸ Save folders…**
 - Lists saves with scenario, kind, turn, leader, gold, difficulty, date and game version, grouped by campaign with the most recently played first
 - Filter by text (campaign, scenario, leader, file name…) and by kind
+- Stays up to date while you play: new saves appear and deleted autosaves vanish by themselves (also checked when you switch back to the editor); the ⟳ button or **F5** refreshes by hand
 
 **View a save**
 

@@ -126,14 +126,17 @@ class _ValueBuilder:
         else:
             self.parts.append(Part(text, kind))
 
-    def add_translatable(self, text: str, domain: str) -> None:
-        self.parts.append(Part(text, PartKind.QUOTED, translatable=True, textdomain=domain))
+    def add_translatable(self, text: str, domain: str, repeat: bool = False) -> None:
+        self.parts.append(
+            Part(text, PartKind.QUOTED, translatable=True, textdomain=domain, repeat_domain=repeat)
+        )
 
 
 class _Parser:
     def __init__(self, text: str) -> None:
         self._tokens = _tokenize(text.replace("\r", ""))  # the engine drops every '\r'
         self.domain = DEFAULT_TEXTDOMAIN
+        self.repeated = False  # a '#textdomain' line restated the current domain
         self.tok = _Token(_END, "", 0)
 
     def next(self) -> _Token:
@@ -141,6 +144,7 @@ class _Parser:
         # so the domain in effect is the one seen just before that token.
         for t in self._tokens:
             if t.type == _DOMAIN:
+                self.repeated = t.value == self.domain
                 self.domain = t.value
                 continue
             self.tok = t
@@ -161,10 +165,12 @@ class _Parser:
             if t.type == _LF:
                 trailing += 1
             elif t.type == "[":
+                self.repeated = False  # only kept for the value right below the line
                 self._parse_element(stack)
                 trailing = -1  # the tag line's own newline comes next
             elif t.type == _STRING:
                 self._parse_variable(stack[-1])
+                self.repeated = False
                 trailing = 0  # the attribute consumed its own newline
             elif t.type == _END:
                 break
@@ -245,7 +251,8 @@ class _Parser:
             elif tt == "_":
                 t = self.next()
                 if t.type in (_QSTRING, _RAW):
-                    buf.add_translatable(t.value, self.domain)
+                    buf.add_translatable(t.value, self.domain, self.repeated)
+                    self.repeated = False
                 elif t.type in (_END, _LF):
                     buf.add_plain("_", PartKind.BARE)
                     break

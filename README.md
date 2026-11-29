@@ -4,7 +4,7 @@ A desktop save-game editor for [Battle for Wesnoth](https://www.wesnoth.org/).
 
 You can browse your saves, open one to see the turn, sides, gold and units, and edit them: top up gold, heal or rename units, add or remove traits, level units up, change your recall list.
 
-> **Status:** early development. No features are implemented yet. This README describes the planned v1.
+> **Status:** early development. The WML parser and writer are done: they read every save tested so far and write each one back byte-for-byte. The app itself isn't built yet. This README describes the planned v1.
 
 ## Features (planned v1)
 

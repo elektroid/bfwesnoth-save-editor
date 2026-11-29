@@ -41,11 +41,11 @@ Launch the editor, then:
 ## Tech decisions
 
 - **Language:** Python ≥ 3.11, managed with **uv** (`uv sync`, `uv run …`)
-- **GUI:** PySide6 (Qt 6), a good fit for the KDE/Wayland desktop
+- **GUI:** PySide6 (Qt 6), a good fit for the KDE/Wayland desktop. Depend on `PySide6-Essentials` (Core/Gui/Widgets/Svg), not the `PySide6` meta-package, which pulls in WebEngine and grows the venv from 275 MB to 700 MB.
 - **License:** GPL-2.0-or-later, the same as Wesnoth, so we can adapt its code (e.g. `data/tools/wesnoth/wmlparser3.py`, color-range logic). Keep upstream copyright notices on anything adapted.
 - **Tooling:** ruff (lint and format) and pytest
 - **Layout:** `src/bwes_editor/` with these planned subpackages:
-  - `wml/`: lossless WML parser and writer (no preprocessor, which saves never need)
+  - `wml/` (**done**): lossless WML parser and writer, compressed file I/O, atomic writes (no preprocessor, which saves never need)
   - `saves/`: save discovery, kind detection, summaries, backup and write
   - `gamedata/`: finds the install, preprocesses and caches unit types and terrain, resolves images, team colors
   - `model/`: Save / Side / Unit domain objects over the WML tree, effective-stat computation
@@ -72,12 +72,13 @@ Mid-scenario saves *also* contain `[replay_start]` and `[replay]` (the history u
 - On load, `unit::init` calls `advance_to(type)`, which rebuilds the unit from its type and re-applies `[modifications]`. Then the explicit `max_hitpoints` / `max_moves` / `max_experience` from the save override the result. So a raw override sticks, but it is lost on the next level-up. Persistent changes belong in `[modifications]`.
 - Units carry an `underlying_id`. A new unit must use the global counter `next_underlying_unit_id` (in `[snapshot]` or `[carryover_sides_start]`) and increment it.
 
-**Writing WML** (to match `src/serialization/parser.cpp`, so unchanged saves round-trip byte-for-byte):
+**Writing WML** (implemented in `src/bwes_editor/wml/`, mirroring the **1.18.7** `src/serialization/{tokenizer,parser}.cpp`. Read them with `git -C game-source-symlink show 1.18.7:<path>`, because master's serializer has changed since):
 
-- Tab indentation. Attributes **sorted alphabetically** inside each tag, child tags in their original order.
-- Translatable strings are written as `_"…"`, preceded by a `#textdomain <domain>` line whenever the domain changes. `"` is escaped as `""`. Multi-line values are kept verbatim.
-- Duplicate keys exist: the top level has `version=` twice (lines 1 and 21). The tree model must keep ordered and duplicate attributes, **not** a plain dict.
-- **Round-trip test:** parse then write every save in `~/.config/wesnoth-1.*/saves` and expect identical bytes (after gunzip).
+- Tab indentation. `"` is escaped as `""`. Multi-line values are kept verbatim. A translatable part is written `_"…"`, preceded by `#textdomain <domain>` at column 0 when its domain differs from the writer's current one (initially `wesnoth`). Multi-part values end each line with a space and `+`, and indent continuation lines one extra tab.
+- Attributes are sorted *only* in chunks the engine writes from a `config`. `[statistics]` is streamed with `write_key_val`, so its attributes are in code order and can come *after* child tags. Duplicate keys also exist: the top level has `version=` twice. So the tree (`wml.Tag.items`) keeps attributes and tags **interleaved in original order, duplicates included**, and the writer never re-sorts. `Tag.set()` inserts a *new* key in sorted position.
+- The engine re-types a value on assignment, and only strings stay quoted (`wml/values.py`, from `config_attribute_value::operator=`). Values we set are spelled the same way.
+- Textdomain state: the engine *writer* restarts at `wesnoth` for every `write_child()` chunk, while the *reader* keeps one continuous state. We use one continuous state (the reader's view). In all 33 local saves this gives the same output, because no chunk boundary ever needed a reset. If a round-trip test ever fails on a redundant `#textdomain` line right after a top-level tag, this is why.
+- **Round-trip test** (`tests/test_roundtrip_saves.py`): parse then write every save in `~/.config/wesnoth-*/saves` (plus `$BWES_SAVE_DIRS`) and expect identical text after decompression. It currently passes for 18 saves from 1.18.7 and 15 from 1.16.11.
 
 **Save index.** `~/.config/wesnoth-<ver>/save_index` caches the summaries shown in the Load dialog. It rebuilds an entry whenever the file mtime changes, so the editor never needs to touch it.
 
